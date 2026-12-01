@@ -6,7 +6,7 @@ import (
 )
 
 func TestInhibitPayloadShape(t *testing.T) {
-	raw, err := buildInhibitPayload("Level 2 triggered")
+	raw, err := buildInhibitPayload("Level 2 triggered", typeBlock)
 	if err != nil {
 		t.Fatalf("buildInhibitPayload: %v", err)
 	}

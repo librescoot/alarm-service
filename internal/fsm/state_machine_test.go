@@ -44,19 +44,29 @@ func (m *mockStatusPublisher) PublishTrigger(source string, at time.Time) error 
 }
 
 type mockSuspendInhibitor struct {
-	acquired bool
-	reason   string
+	acquired        bool
+	reason          string
+	exceptLastDitch bool
 }
 
 func (m *mockSuspendInhibitor) Acquire(reason string) error {
 	m.acquired = true
 	m.reason = reason
+	m.exceptLastDitch = false
+	return nil
+}
+
+func (m *mockSuspendInhibitor) AcquireExceptLastDitch(reason string) error {
+	m.acquired = true
+	m.reason = reason
+	m.exceptLastDitch = true
 	return nil
 }
 
 func (m *mockSuspendInhibitor) Release() error {
 	m.acquired = false
 	m.reason = ""
+	m.exceptLastDitch = false
 	return nil
 }
 

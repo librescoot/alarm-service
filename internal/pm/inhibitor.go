@@ -19,6 +19,11 @@ const (
 
 	// Must not identify as the modem: pm-service may suspend with only that blocker.
 	inhibitWho = "librescoot-alarm"
+
+	typeBlock = "block"
+	// Blocks like typeBlock, but pm-service ignores it for automatic
+	// last-ditch hibernation, which protects the AUX battery.
+	typeBlockExceptLastDitch = "block-except-last-ditch"
 )
 
 type inhibitData struct {
@@ -31,13 +36,13 @@ type inhibitData struct {
 	Created  int64  `json:"created"`
 }
 
-func buildInhibitPayload(reason string) (string, error) {
+func buildInhibitPayload(reason, kind string) (string, error) {
 	payload, err := json.Marshal(inhibitData{
 		ID:      inhibitID,
 		Who:     inhibitWho,
 		What:    "power-state-change",
 		Why:     reason,
-		Type:    "block",
+		Type:    kind,
 		Created: time.Now().Unix(),
 	})
 	if err != nil {
@@ -52,6 +57,7 @@ type Inhibitor struct {
 	mu         sync.Mutex
 	hasLock    bool
 	lastReason string
+	lastType   string
 }
 
 func NewInhibitor(client *ipc.Client, log *slog.Logger) (*Inhibitor, error) {
@@ -72,15 +78,25 @@ func (i *Inhibitor) Close() error {
 }
 
 func (i *Inhibitor) Acquire(reason string) error {
+	return i.acquire(reason, typeBlock)
+}
+
+// AcquireExceptLastDitch holds a block that pm-service's automatic last-ditch
+// hibernation may override.
+func (i *Inhibitor) AcquireExceptLastDitch(reason string) error {
+	return i.acquire(reason, typeBlockExceptLastDitch)
+}
+
+func (i *Inhibitor) acquire(reason, kind string) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	if i.hasLock && i.lastReason == reason {
-		i.log.Debug("already have inhibitor lock", "reason", reason)
+	if i.hasLock && i.lastReason == reason && i.lastType == kind {
+		i.log.Debug("already have inhibitor lock", "reason", reason, "type", kind)
 		return nil
 	}
 
-	payload, err := buildInhibitPayload(reason)
+	payload, err := buildInhibitPayload(reason, kind)
 	if err != nil {
 		return err
 	}
@@ -93,7 +109,8 @@ func (i *Inhibitor) Acquire(reason string) error {
 
 	i.hasLock = true
 	i.lastReason = reason
-	i.log.Info("acquired suspend inhibitor", "reason", reason)
+	i.lastType = kind
+	i.log.Info("acquired suspend inhibitor", "reason", reason, "type", kind)
 	return nil
 }
 
@@ -109,6 +126,7 @@ func (i *Inhibitor) Release() error {
 	}
 	i.hasLock = false
 	i.lastReason = ""
+	i.lastType = ""
 	i.log.Info("released suspend inhibitor")
 	return nil
 }

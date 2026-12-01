@@ -164,6 +164,10 @@ type HibernateAfterWakeTimerEvent struct{}
 
 func (e HibernateAfterWakeTimerEvent) Type() string { return "hibernate_after_wake_timer" }
 
+type PrepareHibernationRetryTimerEvent struct{}
+
+func (e PrepareHibernationRetryTimerEvent) Type() string { return "prepare_hibernation_retry_timer" }
+
 type PostAlarmCooldownTimerEvent struct{}
 
 func (e PostAlarmCooldownTimerEvent) Type() string { return "post_alarm_cooldown_timer" }

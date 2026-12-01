@@ -81,6 +81,7 @@ func (sm *StateMachine) onEnterArmed(ctx context.Context) {
 
 func (sm *StateMachine) onExitArmed(_ context.Context) {
 	sm.stopTimer("hibernate_cooldown")
+	sm.stopPrepareHibernationRetry()
 }
 
 func (sm *StateMachine) onEnterTriggerLevel1Wait(ctx context.Context) {

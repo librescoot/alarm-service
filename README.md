@@ -12,7 +12,7 @@ Part of the [Librescoot](https://librescoot.org/) open-source platform.
 - Escalates motion, configured button, handlebar, or unauthorized seatbox events through level 1 and level 2 alarm states.
 - Drives hazard lights and, when enabled, a 400 ms on/off horn pattern through vehicle command queues.
 - Tracks the last state-changing trigger source and time in the `alarm` hash.
-- Coordinates hibernation with motion-service and holds a power-manager inhibitor while arming, responding to triggers, or handling authorized seatbox access.
+- Coordinates hibernation with motion-service and holds a power-manager inhibitor while arming, responding to triggers, handling authorized seatbox access, or waiting for motion-service to confirm its hibernation profile.
 - Supports persistent settings and explicit command-line overrides.
 
 ## Operation and interfaces
@@ -47,13 +47,13 @@ The service connects to `--redis` (default `localhost:6379`). It uses Redis/Valk
 | `alarm` hash | publishes | `status`, `trigger:source`, `trigger:timestamp` (UTC RFC3339), and `alarm-active`. |
 | `scooter:horn`, `scooter:blinker` | pushes | Horn `on`/`off`; blinkers `both`/`off`. |
 | `scooter:power` | pushes | `hibernate-manual` after the wake cooldown. |
-| `power:inhibits` hash and channel | writes/publishes | A `block` inhibitor with ID `alarm-active`; add/remove notifications use `power:inhibits`. |
+| `power:inhibits` hash and channel | writes/publishes | Inhibitor with ID `alarm-active`: `block` while arming, alarming, or in seatbox access; `block-except-last-ditch` while preparing motion-service for hibernation. Add/remove notifications use `power:inhibits`. |
 
 ### USB mass-storage sessions
 
 While `usb.mode` reads `ums` or `ums-by-dbc`, the state machine is held in `disarmed`: any transition that would arm the alarm or escalate a trigger is redirected there, an alarm already sounding is stopped, and the post-alarm cooldown does not re-arm. Plugging and unplugging the cable at the MDB shakes the vehicle enough to trip the motion engine, and that work is authorized. When the mode returns to `normal`, an enabled alarm on a scooter in stand-by re-arms through the usual five-second `delay_armed` window.
 
-`motion-service` derives its profile from `alarm.status` and `power-manager.state`. Before an armed scooter hibernates, alarm-service calls method `prepare-hibernation` on `motion:rpc`; motion-service must confirm that it has programmed `armed-hibernation`. If that RPC fails, the alarm service retains a power inhibitor to prevent hibernation with an unconfirmed sensor configuration.
+`motion-service` derives its profile from `alarm.status` and `power-manager.state`. Before an armed scooter hibernates, alarm-service calls method `prepare-hibernation` on `motion:rpc`; motion-service must confirm that it has programmed `armed-hibernation`. Until it confirms, alarm-service holds a `block-except-last-ditch` inhibitor, which keeps ordinary suspend and hibernation from proceeding with an unconfirmed sensor configuration. A failed RPC is retried after 1 s, doubling up to 30 s, for as long as hibernation is imminent and the alarm armed. Confirmation releases the hold; so does hibernation being cancelled or the alarm leaving the armed state, which also stops the retries. pm-service's automatic last-ditch hibernation does not wait for this hold, because the auxiliary battery takes priority over the stricter wake threshold.
 
 ### Alarm commands
 

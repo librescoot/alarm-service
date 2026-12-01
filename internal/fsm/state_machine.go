@@ -70,6 +70,12 @@ const handlebarSettleDelay = 90 * time.Second
 
 const runtimeDisarmDuration = 8 * time.Hour
 
+// Retry a failed motion hibernation handshake while pm-service waits on the hold.
+const (
+	prepareHibernationRetryMin = time.Second
+	prepareHibernationRetryMax = 30 * time.Second
+)
+
 type StateMachine struct {
 	mu     sync.RWMutex
 	state  State
@@ -104,6 +110,7 @@ type StateMachine struct {
 	// A durable motion wake is consumed once and drives safe re-hibernation.
 	wakeFromHibernation   bool
 	hibernationImminent   bool
+	prepareRetries        int
 	runtimeDisarmed       bool
 	runtimeDisarmSawInUse bool
 
@@ -128,6 +135,7 @@ type StatusPublisher interface {
 
 type SuspendInhibitor interface {
 	Acquire(reason string) error
+	AcquireExceptLastDitch(reason string) error
 	Release() error
 }
 
@@ -363,11 +371,26 @@ func (sm *StateMachine) handleEvent(ctx context.Context, event Event) {
 				return
 			}
 		} else {
-			if e.Imminent && sm.state == StateArmed && changed {
-				sm.confirmHibernationProfile(ctx)
+			if sm.state == StateArmed && changed {
+				if e.Imminent {
+					sm.confirmHibernationProfile(ctx)
+				} else {
+					// Armed holds nothing else; a leftover hold would block suspend.
+					sm.stopPrepareHibernationRetry()
+					if err := sm.inhibitor.Release(); err != nil {
+						sm.log.Error("failed to release inhibitor", "error", err)
+					}
+				}
 			}
 			return
 		}
+	}
+
+	if _, ok := event.(PrepareHibernationRetryTimerEvent); ok {
+		if sm.state == StateArmed && sm.hibernationImminent {
+			sm.confirmHibernationProfile(ctx)
+		}
+		return
 	}
 
 	if _, ok := event.(HibernateAfterWakeTimerEvent); ok {
@@ -531,24 +554,45 @@ func (sm *StateMachine) stateToStatus(state State) string {
 	}
 }
 
-// confirmHibernationProfile synchronously gates suspend on the stricter motion
-// profile; reactive profile updates are insufficient once power is removed.
+// confirmHibernationProfile synchronously gates hibernation on the stricter
+// motion profile; reactive profile updates are insufficient once power is
+// removed. The hold yields to last-ditch hibernation so a failing handshake
+// cannot drain the AUX battery.
 func (sm *StateMachine) confirmHibernationProfile(ctx context.Context) {
-	if err := sm.inhibitor.Acquire("Preparing motion for hibernation"); err != nil {
+	const reason = "Preparing motion for hibernation"
+	if err := sm.inhibitor.AcquireExceptLastDitch(reason); err != nil {
 		sm.log.Error("failed to acquire suspend inhibitor", "error", err)
 	}
-	sm.log.Info("requesting motion-service prepare-hibernation")
+	sm.log.Info("requesting motion-service prepare-hibernation", "attempt", sm.prepareRetries+1)
 	if err := sm.motion.PrepareHibernation(ctx); err != nil {
-		sm.log.Error("prepare-hibernation failed", "error", err)
-		if err := sm.inhibitor.Acquire("Motion-service prepare-hibernation failed"); err != nil {
+		delay := prepareHibernationRetryDelay(sm.prepareRetries)
+		sm.prepareRetries++
+		sm.log.Error("prepare-hibernation failed, holding suspend inhibitor", "error", err, "retry_in", delay)
+		// A no-op unless the first acquire failed.
+		if err := sm.inhibitor.AcquireExceptLastDitch(reason); err != nil {
 			sm.log.Error("failed to hold suspend inhibitor after motion preparation failure", "error", err)
 		}
+		sm.startTimer("prepare_hibernation_retry", delay, PrepareHibernationRetryTimerEvent{})
 		return
 	}
 	sm.log.Info("motion-service confirmed armed-hibernation profile")
+	sm.stopPrepareHibernationRetry()
 	if err := sm.inhibitor.Release(); err != nil {
 		sm.log.Error("failed to release inhibitor", "error", err)
 	}
+}
+
+func prepareHibernationRetryDelay(failures int) time.Duration {
+	delay := prepareHibernationRetryMin
+	for i := 0; i < failures && delay < prepareHibernationRetryMax; i++ {
+		delay *= 2
+	}
+	return min(delay, prepareHibernationRetryMax)
+}
+
+func (sm *StateMachine) stopPrepareHibernationRetry() {
+	sm.stopTimer("prepare_hibernation_retry")
+	sm.prepareRetries = 0
 }
 
 func alarmEpisodeState(state State) bool {
