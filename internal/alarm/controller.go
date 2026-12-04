@@ -382,16 +382,16 @@ func (c *Controller) BlinkHazards() error {
 			return nil
 		}
 
-		push("both")
+		_ = push("both")
 		for i := 0; i < 2; i++ {
 			if !wait(600 * time.Millisecond) {
 				return
 			}
-			push("off")
+			_ = push("off")
 			if !wait(400 * time.Millisecond) {
 				return
 			}
-			push("both")
+			_ = push("both")
 		}
 		if !wait(600 * time.Millisecond) {
 			return
