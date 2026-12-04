@@ -192,9 +192,10 @@ func TestController_RetriesFailedCompletedWarningOff(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// The retried off is pushed with mu held; read once that flush has finished.
 	c.mu.Lock()
-	c.mu.Unlock()
 	last, err := client.Raw().LIndex(context.Background(), "scooter:blinker", 0).Result()
+	c.mu.Unlock()
 	if err != nil || last != "off" {
 		t.Fatalf("last blinker command = %q, error = %v; want off", last, err)
 	}
